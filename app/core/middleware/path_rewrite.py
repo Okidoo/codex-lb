@@ -66,6 +66,8 @@ def _canonicalize_backend_api_codex_path(path: str) -> str:
 
 
 def _realtime_live_scope_redaction(path: str) -> tuple[str, bytes] | None:
+    if path in {"/backend-api/dictation/stream", "/backend-api/dictation/stream/"}:
+        return path, path.encode("ascii")
     if path == _V1_REALTIME_PATH:
         return _V1_REALTIME_PATH, _V1_REALTIME_RAW_PATH
 

@@ -466,6 +466,7 @@ transcribe_router = APIRouter(
     tags=["proxy"],
     dependencies=[Security(validate_proxy_api_key), Depends(set_openai_error_format)],
 )
+dictation_ws_router = APIRouter(prefix="/backend-api/dictation", tags=["proxy"])
 files_router = APIRouter(
     prefix="/backend-api",
     tags=["proxy"],
@@ -2557,6 +2558,50 @@ async def backend_transcribe(
         context=context,
         api_key=api_key,
     )
+
+
+@dictation_ws_router.websocket("/stream")
+@dictation_ws_router.websocket("/stream/")
+async def backend_dictation_websocket(
+    websocket: WebSocket,
+    context: ProxyContext = Depends(get_proxy_websocket_context),
+) -> None:
+    api_key, denial = await _validate_proxy_websocket_request(websocket, require_api_key=True)
+    if denial is not None:
+        await websocket.send_denial_response(denial)
+        return
+    assert api_key is not None
+
+    reservation = None
+    try:
+        validate_model_access(api_key, _TRANSCRIPTION_MODEL)
+        reservation = await _enforce_request_limits(
+            api_key,
+            request_model=_TRANSCRIPTION_MODEL,
+            request_service_tier=None,
+        )
+        await context.service.proxy_dictation_websocket(websocket, api_key=api_key)
+        return
+    except (ProxyAuthError, ProxyModelNotAllowed, ProxyRateLimitError) as exc:
+        status = exc.status_code
+        payload = openai_error(exc.code, exc.message, error_type=exc.error_type)
+    except ProxyResponseError as exc:
+        status = exc.status_code
+        payload = exc.payload
+    except Exception:
+        logger.warning("Dictation websocket failed")
+        status = 503
+        payload = openai_error("dictation_unavailable", "Dictation is unavailable", error_type="server_error")
+    finally:
+        if reservation is not None:
+            try:
+                await _release_reservation_deferring_cancellation(reservation)
+            except Exception:
+                logger.warning("Failed to release dictation key reservation")
+    if websocket.application_state == WebSocketState.CONNECTING:
+        await websocket.send_denial_response(JSONResponse(status_code=status, content=payload))
+    elif websocket.application_state == WebSocketState.CONNECTED:
+        await websocket.close(code=1011)
 
 
 # Synthetic ``model`` strings used for API-key limit accounting +

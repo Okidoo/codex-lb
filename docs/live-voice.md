@@ -34,6 +34,49 @@ The dashboard's Recent Requests data accepts the sideband as a typed `realtime_l
 - `400 invalid_realtime_call_id` means the sideband supplied a malformed or ambiguous call id.
 - `503 realtime_call_binding_failed` means a successful upstream call could not be bound safely; codex-lb does not replay that call through another account.
 
+## Streaming dictation
+
+A trusted application backend can open `WS /backend-api/dictation/stream` with
+`Authorization: Bearer <codex-lb-api-key>`. Keep this key on the backend. The proxy
+applies the same key restrictions as `POST /backend-api/transcribe` and selects
+one subscription account for the WebSocket. The optional client subprotocol is
+`chatgpt-dictation`.
+
+The connection uses ChatGPT's private dictation protocol. The client sends
+`session.start` with fresh UUIDs for the session and attempt. For example, this
+configuration requests text updates for French speech:
+
+```json
+{
+  "type": "session.start",
+  "dictation_session_id": "8bf2956c-9d6d-4866-84ae-34ca27fccb5d",
+  "attempt_id": "8e15ff50-ef3d-4f1b-ad7d-7c4ba46283ac",
+  "config": {
+    "language": "fr",
+    "input_audio_format": "pcm16",
+    "sample_rate_hz": 24000,
+    "num_channels": 1,
+    "max_buffer_size_bytes": 4194304,
+    "max_utterance_duration_ms": 30000,
+    "session_ttl_ms": 300000,
+    "provider_mode": "streaming_sse",
+    "transcript_delivery_mode": "segment",
+    "vad": {
+      "type": "server_vad",
+      "threshold": 0.5,
+      "prefix_padding_ms": 300,
+      "silence_duration_ms": 500
+    }
+  }
+}
+```
+
+After `session.started`, send `audio.append` events with base64-encoded PCM in
+the `audio` field. Read the text from `transcript.delta`, `transcript.segment`,
+and `transcript.final` events. End the session with `session.close`. Codex-LB
+relays the events and ChatGPT chooses the model. Availability depends on
+ChatGPT accepting the selected account's session.
+
 ---
 
 *Spec: [realtime-api-compat](https://github.com/Soju06/codex-lb/tree/main/openspec/specs/realtime-api-compat)*

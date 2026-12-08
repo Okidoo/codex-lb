@@ -82,6 +82,11 @@ _WEBSOCKET_HOP_BY_HOP_HEADERS = _HOP_BY_HOP_HEADER_NAMES | frozenset(
 _RESPONSES_WEBSOCKET_BETA_HEADER = "responses_websockets=2026-02-06"
 _RESPONSES_WEBSOCKET_INCOMPATIBLE_BETA_HEADERS = frozenset({"responses=experimental"})
 _OPENAI_LIVE_BASE_URL = "https://api.openai.com/v1"
+_CHATGPT_DICTATION_URL = "wss://chatgpt.com/backend-api/dictation/stream?client_type=desktop"
+DICTATION_SUBPROTOCOL = "chatgpt-dictation"
+# The dictation handshake carries its bearer in the subprotocol offer. The
+# websocket library's wire-level debug logs would include it and the audio.
+_DICTATION_WIRE_LOGGER = logging.Logger("codex_lb.dictation_wire", level=logging.CRITICAL + 1)
 _LIVE_CALL_ID_MAX_LENGTH = 256
 _LIVE_CALL_ID_RTC_PREFIX = "rtc_"
 # Keep the route convertor and normalizer on one grammar: total-length-capped rtc_
@@ -1320,6 +1325,55 @@ async def connect_live_websocket(
         policy=_LIVE_SIDEBAND_WEBSOCKET_POLICY,
         subprotocols=subprotocols,
     )
+
+
+class _DictationWebSocketConnect(websocket_connect):
+    def process_redirect(self, exc: Exception) -> Exception:
+        # Subprotocol offers survive cross-origin redirects in websockets.
+        return exc
+
+
+async def connect_dictation_websocket(
+    access_token: str,
+    *,
+    route: ResolvedUpstreamRoute | None,
+    timeout_seconds: float,
+) -> UpstreamWebSocket:
+    settings = with_dashboard_overrides(get_settings())
+    proxy_url = None
+    if route is not None:
+        proxy_url = route.proxy_url
+    elif settings.upstream_websocket_trust_env:
+        proxy_url = resolve_websocket_proxy_from_env(_CHATGPT_DICTATION_URL, settings.upstream_websocket_proxy_env())
+    try:
+        response = await _DictationWebSocketConnect(
+            _CHATGPT_DICTATION_URL,
+            subprotocols=[
+                Subprotocol(DICTATION_SUBPROTOCOL),
+                Subprotocol(f"openai-bearer.{access_token}"),
+                Subprotocol("codex-desktop"),
+            ],
+            open_timeout=min(timeout_seconds, settings.upstream_connect_timeout_seconds),
+            close_timeout=settings.upstream_connect_timeout_seconds,
+            ping_timeout=settings.proxy_downstream_websocket_idle_timeout_seconds,
+            max_size=MAX_SSE_EVENT_BYTES,
+            ssl=_shared_system_ssl_context(),
+            proxy=proxy_url,
+            logger=_DICTATION_WIRE_LOGGER,
+        )
+    except InvalidStatus as exc:
+        upstream_status = exc.response.status_code
+        status = upstream_status if 400 <= upstream_status <= 599 else 502
+        raise ProxyResponseError(
+            status,
+            openai_error("dictation_upstream_rejected", "ChatGPT rejected the dictation connection"),
+        ) from None
+    except (InvalidHandshake, InvalidProxy, OSError, TimeoutError):
+        raise ProxyResponseError(
+            502,
+            openai_error("dictation_upstream_unavailable", "Could not connect to ChatGPT dictation"),
+        ) from None
+    return WebsocketsUpstreamWebSocket(response, uses_proxy=proxy_url is not None, preserve_close_semantics=True)
 
 
 def _close_code_from_exception(exc: ConnectionClosedOK | ConnectionClosedError) -> int | None:

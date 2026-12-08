@@ -12,12 +12,19 @@ from urllib.parse import urlparse
 from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
-from app.core.clients.proxy import MAX_SSE_EVENT_BYTES, ProxyResponseError, apply_codex_installation_headers
+from app.core.clients.proxy import (
+    MAX_SSE_EVENT_BYTES,
+    CodexControlRequestPrivacyPolicy,
+    ProxyResponseError,
+    apply_codex_installation_headers,
+)
 from app.core.clients.proxy_websocket import (
+    DICTATION_SUBPROTOCOL,
     RealtimeWebSocketProtocol,
     UpstreamWebSocket,
     UpstreamWebSocketMessage,
     UpstreamWebSocketTransportError,
+    connect_dictation_websocket,
     normalize_realtime_call_id,
 )
 from app.core.clock import clock_for, scheduler_for
@@ -88,21 +95,15 @@ class _RealtimeLiveServiceProtocol(Protocol):
     _repo_factory: ProxyRepoFactory
     _live_websocket_connector: LiveWebSocketConnector
 
-    async def _select_account_with_budget_compatible(
+    async def _select_account_with_budget_compatible(self, deadline: float, **kwargs: object) -> AccountSelection: ...
+
+    async def _ensure_fresh_with_budget(
         self,
-        deadline: float,
+        account: Account,
         *,
-        request_id: str,
-        kind: str,
-        api_key: ApiKeyData,
-        model: str | None,
-        preferred_account_id: str,
-        preferred_account_is_continuity_owner: bool,
-        fallback_on_preferred_account_unavailable: bool,
-        lease_kind: str,
-        request_stage: str,
-        redact_sensitive_details: bool,
-    ) -> AccountSelection: ...
+        timeout_seconds: float,
+        privacy_policy: CodexControlRequestPrivacyPolicy,
+    ) -> Account: ...
 
     async def _resolve_upstream_route_for_account(
         self,
@@ -400,6 +401,89 @@ async def _maybe_purge_realtime_call_affinity(proxy: _RealtimeLiveServiceProtoco
 
 
 class _RealtimeLiveMixin:
+    async def proxy_dictation_websocket(self, websocket: WebSocket, *, api_key: ApiKeyData) -> None:
+        proxy = cast(_RealtimeLiveServiceProtocol, self)
+        clock = clock_for(proxy)
+        scheduler = scheduler_for(proxy)
+        settings = with_dashboard_overrides(get_settings())
+        deadline = clock.monotonic() + settings.proxy_request_budget_seconds
+        selection = await proxy._select_account_with_budget_compatible(
+            deadline,
+            request_id=get_request_id() or ensure_request_id(None),
+            kind="dictation_websocket",
+            api_key=api_key,
+            model=None,
+            lease_kind="stream",
+            redact_sensitive_details=True,
+        )
+        upstream: _CloseOnceLiveWebSocket | None = None
+        close_timeout_seconds = max(1.0, settings.upstream_connect_timeout_seconds)
+        try:
+            current_account = None
+            if selection.account is not None:
+                async with proxy._repo_factory() as repos:
+                    current_account = await repos.accounts.get_by_id_fresh(selection.account.id)
+                    detach_session_objects(repos.accounts.session)
+            if (
+                current_account is None
+                or current_account.status in _UNAVAILABLE_LIVE_OWNER_STATUSES
+                or not current_account.access_token_encrypted
+            ):
+                raise ProxyResponseError(
+                    503,
+                    openai_error("no_accounts", "No subscription account is available for dictation"),
+                )
+            account = await proxy._ensure_fresh_with_budget(
+                current_account,
+                timeout_seconds=max(0.0, deadline - clock.monotonic()),
+                privacy_policy=CodexControlRequestPrivacyPolicy.PRIVATE_REALTIME,
+            )
+            route = await proxy._resolve_upstream_route_for_account(account, operation="dictation")
+            remaining = deadline - clock.monotonic()
+            if remaining <= 0:
+                raise ProxyResponseError(504, openai_error("proxy_timeout", "Dictation setup timed out"))
+            connection = await connect_dictation_websocket(
+                proxy._encryptor.decrypt(account.access_token_encrypted),
+                route=route,
+                timeout_seconds=remaining,
+            )
+            upstream = _CloseOnceLiveWebSocket(connection)
+            selected_subprotocol = upstream.response_header("sec-websocket-protocol")
+            if selected_subprotocol not in (None, DICTATION_SUBPROTOCOL):
+                raise ProxyResponseError(
+                    502,
+                    openai_error(
+                        "upstream_websocket_subprotocol_mismatch",
+                        "ChatGPT selected an unsupported dictation subprotocol",
+                    ),
+                )
+            offered = websocket.scope.get("subprotocols", ())
+            await websocket.accept(subprotocol=selected_subprotocol if selected_subprotocol in offered else None)
+            try:
+                await _relay_live_websocket(
+                    websocket,
+                    upstream,
+                    max_message_bytes=MAX_SSE_EVENT_BYTES,
+                    close_timeout_seconds=close_timeout_seconds,
+                )
+            except WebSocketDisconnect:
+                pass
+            except (UpstreamWebSocketTransportError, asyncio.CancelledError):
+                await _safe_close_downstream(websocket, code=1011)
+                raise
+        finally:
+            try:
+                if upstream is not None:
+                    try:
+                        await upstream.close(timeout_seconds=close_timeout_seconds)
+                    except Exception:
+                        logger.warning("Failed to close dictation websocket")
+            finally:
+                release_task = scheduler.create_task(proxy._load_balancer.release_account_lease(selection.lease))
+                _, cancellation = await _await_task_deferring_cancellation(release_task)
+                if cancellation is not None:
+                    raise cancellation
+
     async def bind_realtime_call_owner(
         self,
         *,

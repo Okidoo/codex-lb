@@ -91,6 +91,8 @@ _RESPONSES_WEBSOCKET_ROUTES: frozenset[_RouteKey] = frozenset(
 _FAIL_CLOSED_WEBSOCKET_ROUTES: frozenset[_RouteKey] = frozenset(
     {
         ("WS", "WEBSOCKET", "/backend-api/codex/{call_id:realtime_live_call_id}"),
+        ("WS", "WEBSOCKET", "/backend-api/dictation/stream"),
+        ("WS", "WEBSOCKET", "/backend-api/dictation/stream/"),
         ("WS", "WEBSOCKET", "/v1/live/{call_id:realtime_live_call_id}"),
         ("WS", "WEBSOCKET", "/v1/realtime"),
     }
@@ -735,8 +737,10 @@ async def test_capability_header_outside_codex_provider_namespace_keeps_existing
         "/backend-api/codex/rtc_daybreak_guard",
         "/backend-api/codex/v1/rtc_daybreak_guard",
         "/v1/realtime?call_id=rtc_daybreak_guard",
+        "/backend-api/dictation/stream",
+        "/backend-api/dictation/stream/",
     ],
-    ids=["v1-live", "native-live", "native-v1-alias-live", "v1-realtime"],
+    ids=["v1-live", "native-live", "native-v1-alias-live", "v1-realtime", "dictation", "dictation-slash"],
 )
 @pytest.mark.parametrize("auth_state", ["valid", "missing", "invalid"])
 def test_daybreak_capability_fails_closed_on_non_responses_websockets(
@@ -749,6 +753,7 @@ def test_daybreak_capability_fails_closed_on_non_responses_websockets(
         pytest.fail("capability-bearing Live WebSocket must fail before owner lookup")
 
     monkeypatch.setattr(ProxyService, "proxy_realtime_live_websocket", fail_before_owner_lookup)
+    monkeypatch.setattr(ProxyService, "proxy_dictation_websocket", fail_before_owner_lookup)
     with TestClient(app_instance, client=("127.0.0.1", 50000)) as client:
         assert client.portal is not None
         headers = dict(_CAPABILITY_HEADERS)
