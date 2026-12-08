@@ -948,6 +948,7 @@
   "modelSources.empty": "항목 없음",
   "modelSources.capabilities.audioTranscriptions": "Audio transcriptions",
   "modelSources.capabilities.embeddings": "Embeddings",
+  "modelSources.capabilities.audioSpeech": "Audio speech",
   "modelSources.capabilities.chatCompletions": "Chat completions",
   "modelSources.capabilities.reasoning": "Reasoning",
   "modelSources.capabilities.responses": "Responses",

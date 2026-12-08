@@ -264,6 +264,7 @@ const ModelSourceCreatePayloadSchema = z.looseObject({
   supportsResponses: z.boolean().optional(),
   supportsAudioTranscriptions: z.boolean().optional(),
   supportsEmbeddings: z.boolean().optional(),
+  supportsAudioSpeech: z.boolean().optional(),
   models: z
     .array(
       z.looseObject({
@@ -282,6 +283,7 @@ const ModelSourceCreatePayloadSchema = z.looseObject({
 const ModelSourceUpdatePayloadSchema = z.looseObject({
   isEnabled: z.boolean().optional(),
   supportsEmbeddings: z.boolean().optional(),
+  supportsAudioSpeech: z.boolean().optional(),
 });
 
 const QuotaPlannerSettingsPayloadSchema = z.looseObject({
@@ -2778,6 +2780,7 @@ export const handlers = [
       supportsResponses: payload?.supportsResponses ?? false,
       supportsAudioTranscriptions: payload?.supportsAudioTranscriptions ?? false,
       supportsEmbeddings: payload?.supportsEmbeddings ?? false,
+      supportsAudioSpeech: payload?.supportsAudioSpeech ?? false,
       models: (payload?.models ?? [{ model: `model-${sequence}` }]).map(
         (model, index) => ({
           id: index + 1,
@@ -2819,6 +2822,9 @@ export const handlers = [
       ...(payload?.isEnabled !== undefined ? { isEnabled: payload.isEnabled } : {}),
       ...(payload?.supportsEmbeddings !== undefined
         ? { supportsEmbeddings: payload.supportsEmbeddings }
+        : {}),
+      ...(payload?.supportsAudioSpeech !== undefined
+        ? { supportsAudioSpeech: payload.supportsAudioSpeech }
         : {}),
       updatedAt: new Date().toISOString(),
     });

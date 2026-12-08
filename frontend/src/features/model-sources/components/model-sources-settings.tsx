@@ -37,6 +37,7 @@ function protocolBadges(source: ModelSource) {
     source.supportsResponses ? "responses" : null,
     source.supportsAudioTranscriptions ? "audio" : null,
     source.supportsEmbeddings ? "embeddings" : null,
+    source.supportsAudioSpeech ? "speech" : null,
   ].filter((value): value is string => value !== null);
 }
 

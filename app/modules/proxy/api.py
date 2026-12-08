@@ -231,6 +231,9 @@ from app.modules.model_sources.forwarding import (
     empty_stream_error as source_empty_stream_error,
 )
 from app.modules.model_sources.forwarding import (
+    forward_audio_speech as forward_source_audio_speech,
+)
+from app.modules.model_sources.forwarding import (
     forward_audio_transcription as forward_source_audio_transcription,
 )
 from app.modules.model_sources.forwarding import (
@@ -2799,6 +2802,57 @@ async def v1_embeddings(
     )
 
 
+class V1AudioSpeechRequest(BaseModel):
+    """OpenAI-compatible text-to-speech request.
+
+    Only ``model`` and ``input`` are validated; ``voice``,
+    ``response_format``, ``speed``, ``instructions``, ``stream_format`` and
+    other OpenAI params pass through to the model source verbatim.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    model: str
+    input: str
+
+
+@v1_router.post("/audio/speech")
+async def v1_audio_speech(
+    request: Request,
+    payload: V1AudioSpeechRequest = Body(...),
+    context: ProxyContext = Depends(get_proxy_context),
+    api_key: ApiKeyData | None = Security(validate_proxy_api_key),
+) -> Response:
+    capability_transport_denial = await _required_capability_http_transport_denial(request, api_key)
+    if capability_transport_denial is not None:
+        return capability_transport_denial
+    model = payload.model
+    rate_limit_headers = await _rate_limit_headers_for_request(context, api_key)
+    source = await _select_audio_speech_model_source(model, api_key)
+    if source is None:
+        # ChatGPT subscription accounts expose no generic speech endpoint, so
+        # only configured model sources can serve text-to-speech.
+        return _logged_error_json_response(
+            request,
+            status_code=404,
+            content=openai_error(
+                "model_not_found",
+                f"The model '{model}' does not exist or no enabled model source supports audio speech for it",
+                error_type="invalid_request_error",
+            ),
+            headers=rate_limit_headers,
+        )
+    validate_model_access(api_key, model)
+    return await _source_audio_speech_response(
+        request=request,
+        model=model,
+        payload=payload,
+        source=source,
+        api_key=api_key,
+        rate_limit_headers=rate_limit_headers,
+    )
+
+
 @router.post(
     "/images/generations",
     response_model=None,
@@ -4887,6 +4941,20 @@ async def _select_embeddings_model_source(model: str, api_key: ApiKeyData | None
         return source
 
 
+async def _select_audio_speech_model_source(model: str, api_key: ApiKeyData | None) -> ModelSource | None:
+    assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
+    exact_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
+    if exact_allowed_models is not None and model not in exact_allowed_models:
+        return None
+    async with get_background_session() as session:
+        source = await ModelSourcesRepository(session).find_audio_speech_source_for_model(
+            model,
+            allowed_source_ids=assigned_source_ids,
+        )
+        detach_session_objects(session)
+        return source
+
+
 async def _select_audio_transcriptions_model_source(model: str, api_key: ApiKeyData | None) -> ModelSource | None:
     assigned_source_ids = _allowed_source_ids_for_api_key(api_key)
     exact_allowed_models = _exact_source_allowed_models_for_api_key(api_key)
@@ -5031,6 +5099,111 @@ async def _source_embeddings_response(
         upstream_status_code=result.upstream_status_code,
     )
     return JSONResponse(content=result.payload, headers=dict(rate_limit_headers))
+
+
+async def _source_audio_speech_response(
+    *,
+    request: Request,
+    model: str,
+    payload: "V1AudioSpeechRequest",
+    source: ModelSource,
+    api_key: ApiKeyData | None,
+    rate_limit_headers: Mapping[str, str],
+) -> Response:
+    reservation = await _enforce_request_limits(
+        api_key,
+        request_model=model,
+        request_service_tier=None,
+    )
+    outbound = payload.model_dump(exclude_unset=True)
+    outbound["model"] = model
+    try:
+        result = await forward_source_audio_speech(source, outbound)
+    except asyncio.CancelledError:
+        release_exc: BaseException | None = None
+        if reservation is not None:
+            try:
+                await _release_reservation_deferring_cancellation(reservation)
+            except BaseException as exc:
+                release_exc = exc
+        if release_exc is not None:
+            logger.warning(
+                "Failed to release source audio speech reservation after request cancellation source_id=%s model=%s",
+                source.id,
+                model,
+                exc_info=release_exc,
+            )
+        raise
+    except ModelSourceForwardingError as exc:
+        await _release_reservation(reservation)
+        await _log_source_chat_completion(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            status="error",
+            error_code=_source_error_code(exc.payload),
+            error_message=_source_error_message(exc.payload),
+            upstream_status_code=exc.upstream_status_code,
+        )
+        return _logged_error_json_response(
+            request, exc.status_code, exc.payload, headers=_source_error_response_headers(rate_limit_headers, exc)
+        )
+    if result.usage is None and _reservation_requires_usage(reservation):
+        await _release_reservation(reservation)
+        error = openai_error(
+            "usage_unavailable",
+            "OpenAI-compatible model source speech response did not include token usage for a limited API key; "
+            'request stream_format "sse" to receive usage',
+            error_type="server_error",
+        )
+        await _log_source_chat_completion(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            status="error",
+            error_code="usage_unavailable",
+            error_message="source speech response missing token usage",
+            upstream_status_code=result.upstream_status_code,
+        )
+        return _logged_error_json_response(request, 502, error, headers=rate_limit_headers)
+    settled = await _settle_source_reservation(
+        reservation,
+        source=source,
+        model=model,
+        usage=result.usage,
+    )
+    if not settled:
+        await _log_source_chat_completion(
+            request,
+            source=source,
+            api_key=api_key,
+            model=model,
+            status="error",
+            error_code="usage_settlement_failed",
+            error_message="source usage settlement failed",
+            upstream_status_code=result.upstream_status_code,
+        )
+        return _logged_error_json_response(
+            request,
+            502,
+            _source_usage_settlement_failed_error(),
+            headers=rate_limit_headers,
+        )
+    await _log_source_chat_completion(
+        request,
+        source=source,
+        api_key=api_key,
+        model=model,
+        status="success",
+        usage=result.usage,
+        upstream_status_code=result.upstream_status_code,
+    )
+    headers = dict(rate_limit_headers)
+    if result.content_type is not None:
+        headers["content-type"] = result.content_type
+    return Response(content=result.body, status_code=200, headers=headers)
 
 
 async def _source_audio_transcription_response(

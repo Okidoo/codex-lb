@@ -24,6 +24,7 @@ const CAPABILITY_TOGGLES = [
   ["supportsResponses", "modelSources.capabilities.responses"] as const,
   ["supportsAudioTranscriptions", "modelSources.capabilities.audioTranscriptions"] as const,
   ["supportsEmbeddings", "modelSources.capabilities.embeddings"] as const,
+  ["supportsAudioSpeech", "modelSources.capabilities.audioSpeech"] as const,
   ["supportsStreaming", "modelSources.capabilities.streaming"] as const,
   ["supportsTools", "modelSources.capabilities.tools"] as const,
   ["supportsVision", "modelSources.capabilities.vision"] as const,

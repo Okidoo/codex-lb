@@ -62,6 +62,7 @@ _FAIL_CLOSED_HTTP_ROUTES: frozenset[_RouteKey] = frozenset(
         ("HTTP", "POST", "/v1/chat/completions"),
         ("HTTP", "POST", "/v1/chat/completions/"),
         ("HTTP", "POST", "/v1/embeddings"),
+        ("HTTP", "POST", "/v1/audio/speech"),
         ("HTTP", "POST", "/v1/responses/compact"),
         ("HTTP", "POST", "/backend-api/transcribe"),
         ("HTTP", "POST", "/backend-api/files"),
@@ -189,6 +190,12 @@ _PROVIDER_ROUTING_CASES = [
         {"json": {"model": "text-embedding-3-small", "input": "inert"}},
         id="embeddings",
     ),
+    pytest.param(
+        "POST",
+        "/v1/audio/speech",
+        {"json": {"model": "gpt-4o-mini-tts", "input": "inert", "voice": "alloy"}},
+        id="audio-speech",
+    ),
 ]
 
 _PROVIDER_BINARY_ROUTE_CASES = [
@@ -239,6 +246,7 @@ async def test_daybreak_capability_fails_closed_on_unsupported_routing_http_surf
     monkeypatch.setattr(proxy_api_module, "_opportunistic_admission_denial", fail_before_routing)
     monkeypatch.setattr(proxy_api_module, "_select_chat_model_source", fail_before_routing)
     monkeypatch.setattr(proxy_api_module, "_select_embeddings_model_source", fail_before_routing)
+    monkeypatch.setattr(proxy_api_module, "_select_audio_speech_model_source", fail_before_routing)
     key = await _create_api_key(f"Daybreak route guard {path}")
 
     response = await _request(
@@ -286,6 +294,7 @@ async def test_daybreak_capability_unsupported_http_authenticates_before_denial(
         "/v1/chat/completions",
         "/v1/chat/completions/",
         "/v1/embeddings",
+        "/v1/audio/speech",
         "/v1/images/generations",
         "/v1/warmup",
         "/v1/warmup/default",

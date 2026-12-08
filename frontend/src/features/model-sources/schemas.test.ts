@@ -64,6 +64,12 @@ describe("ModelSourceSchema", () => {
 
     expect(parsed.supportsEmbeddings).toBe(false);
   });
+
+  it("defaults supportsAudioSpeech to false when the field is absent", () => {
+    const parsed = ModelSourceSchema.parse({ ...BASE_SOURCE });
+
+    expect(parsed.supportsAudioSpeech).toBe(false);
+  });
 });
 
 describe("ModelSourcesResponseSchema", () => {

@@ -58,6 +58,7 @@ class ModelSourcesService:
             supports_responses=payload.supports_responses,
             supports_audio_transcriptions=payload.supports_audio_transcriptions,
             supports_embeddings=payload.supports_embeddings,
+            supports_audio_speech=payload.supports_audio_speech,
             timeout_seconds=payload.timeout_seconds,
             max_concurrency=payload.max_concurrency,
             models=model_rows,
@@ -91,6 +92,8 @@ class ModelSourcesService:
             row.supports_audio_transcriptions = payload.supports_audio_transcriptions
         if "supports_embeddings" in fields and payload.supports_embeddings is not None:
             row.supports_embeddings = payload.supports_embeddings
+        if "supports_audio_speech" in fields and payload.supports_audio_speech is not None:
+            row.supports_audio_speech = payload.supports_audio_speech
         if "timeout_seconds" in fields:
             row.timeout_seconds = payload.timeout_seconds
         if "max_concurrency" in fields:
@@ -228,6 +231,7 @@ def _to_response(row: ModelSource) -> ModelSourceResponse:
         supports_responses=row.supports_responses,
         supports_audio_transcriptions=row.supports_audio_transcriptions,
         supports_embeddings=row.supports_embeddings,
+        supports_audio_speech=row.supports_audio_speech,
         timeout_seconds=row.timeout_seconds,
         max_concurrency=row.max_concurrency,
         created_at=row.created_at,

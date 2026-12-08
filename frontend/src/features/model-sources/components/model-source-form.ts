@@ -32,6 +32,7 @@ export type ModelSourceDraft = {
   supportsResponses: boolean;
   supportsAudioTranscriptions: boolean;
   supportsEmbeddings: boolean;
+  supportsAudioSpeech: boolean;
   supportsStreaming: boolean;
   supportsTools: boolean;
   supportsVision: boolean;
@@ -52,6 +53,7 @@ export const initialModelSourceDraft: ModelSourceDraft = {
   supportsResponses: false,
   supportsAudioTranscriptions: false,
   supportsEmbeddings: false,
+  supportsAudioSpeech: false,
   supportsStreaming: true,
   supportsTools: false,
   supportsVision: false,
@@ -264,6 +266,7 @@ export function draftFromSource(source: ModelSource): ModelSourceDraft {
     supportsResponses: source.supportsResponses,
     supportsAudioTranscriptions: source.supportsAudioTranscriptions,
     supportsEmbeddings: source.supportsEmbeddings,
+    supportsAudioSpeech: source.supportsAudioSpeech,
     supportsStreaming: firstModel?.supportsStreaming ?? true,
     supportsTools: firstModel?.supportsTools ?? false,
     supportsVision: firstModel?.supportsVision ?? false,

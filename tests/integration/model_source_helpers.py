@@ -41,6 +41,7 @@ async def _create_model_source(
     supports_streaming: bool = True,
     supports_audio_transcriptions: bool = False,
     supports_embeddings: bool = False,
+    supports_audio_speech: bool = False,
 ) -> str:
     model_entry: dict[str, object] = {
         "model": model,
@@ -70,6 +71,7 @@ async def _create_model_source(
             "supportsResponses": supports_responses,
             "supportsAudioTranscriptions": supports_audio_transcriptions,
             "supportsEmbeddings": supports_embeddings,
+            "supportsAudioSpeech": supports_audio_speech,
             "models": [model_entry],
         },
     )

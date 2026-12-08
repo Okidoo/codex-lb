@@ -193,6 +193,7 @@ export function createModelSource(
 		supportsResponses: false,
 		supportsAudioTranscriptions: false,
 		supportsEmbeddings: false,
+		supportsAudioSpeech: false,
 		timeoutSeconds: null,
 		maxConcurrency: null,
 		createdAt: offsetIso(-30),

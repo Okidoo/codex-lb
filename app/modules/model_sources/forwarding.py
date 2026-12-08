@@ -136,6 +136,14 @@ class SourceEmbeddings:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceAudioSpeech:
+    body: bytes
+    content_type: str | None
+    usage: SourceUsage | None
+    upstream_status_code: int
+
+
+@dataclass(frozen=True, slots=True)
 class _TransportOwnedStream:
     """A source stream whose ``body`` and direct ``aclose()`` converge on one transport release.
 
@@ -491,6 +499,44 @@ async def forward_embeddings(
                 return SourceEmbeddings(
                     payload=data,
                     usage=_usage_from_embeddings_payload(data),
+                    upstream_status_code=response.status,
+                )
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        raise _unreachable_error(exc) from exc
+
+
+async def forward_audio_speech(
+    source: ModelSource,
+    payload: dict[str, JsonValue],
+    *,
+    encryptor: TokenEncryptor | None = None,
+) -> SourceAudioSpeech:
+    """Post a speech request and return the upstream audio bytes unchanged.
+
+    Binary audio carries no token usage. An ``sse`` speech stream reports
+    usage in its ``speech.audio.done`` event, so usage is read from it.
+    """
+    try:
+        async with lease_model_source_session() as session:
+            async with session.post(
+                _source_url(source, "/audio/speech"),
+                headers=_source_headers(source, encryptor=encryptor, accept="*/*"),
+                json=payload,
+                timeout=_source_client_timeout(source),
+            ) as response:
+                body = await response.read()
+                response_content_type = response.headers.get("Content-Type")
+                if response.status >= 400:
+                    raise _upstream_status_error(
+                        response,
+                        source,
+                        encryptor=encryptor,
+                        error_payload=_error_payload_from_body(body, response_content_type),
+                    )
+                return SourceAudioSpeech(
+                    body=body,
+                    content_type=response_content_type,
+                    usage=_usage_from_speech_body(body, response_content_type),
                     upstream_status_code=response.status,
                 )
     except (aiohttp.ClientError, TimeoutError) as exc:
@@ -1150,6 +1196,33 @@ def _usage_from_audio_body(body: bytes, content_type: str | None) -> SourceUsage
     if not is_json_mapping(usage):
         return None
     return _usage_from_mapping(usage) or _usage_from_responses_mapping(usage) or _usage_from_total_tokens_mapping(usage)
+
+
+def _usage_from_speech_body(body: bytes, content_type: str | None) -> SourceUsage | None:
+    """Read usage from the ``speech.audio.done`` event of an ``sse`` speech stream.
+
+    Binary audio bodies carry no usage, so they return ``None``.
+    """
+    if content_type is None or content_type.split(";", 1)[0].strip().lower() != "text/event-stream":
+        return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    usage: SourceUsage | None = None
+    for line in text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        try:
+            event = json.loads(line[len("data:") :].strip())
+        except JSONDecodeError:
+            continue
+        if not is_json_mapping(event) or event.get("type") != "speech.audio.done":
+            continue
+        raw_usage = event.get("usage")
+        if is_json_mapping(raw_usage):
+            usage = _usage_from_responses_mapping(raw_usage) or _usage_from_total_tokens_mapping(raw_usage)
+    return usage
 
 
 def _audio_seconds_from_body(body: bytes, content_type: str | None) -> float | None:
